@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "631682420958",
+    "project_id": "vision-artificial-sw1",
+    "storage_bucket": "vision-artificial-sw1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:631682420958:android:5b519586fc6132d23e324f",
+        "android_client_info": {
+          "package_name": "com.example.vision_artificial_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDQ-XlYb_1KygO0tKxrst70XCN2Bcu0uE4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
