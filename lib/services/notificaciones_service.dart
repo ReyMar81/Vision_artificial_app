@@ -36,6 +36,7 @@ class NotificacionesService extends ChangeNotifier {
   int _notificacionesNoLeidas = 0;
   String? _currentPerfilId;
   String? _currentToken;
+  bool _isLoadingHistory = false;
 
   // Getters
   bool get isConnected => _isConnected;
@@ -43,6 +44,7 @@ class NotificacionesService extends ChangeNotifier {
       List.unmodifiable(_notificaciones);
   int get notificacionesNoLeidas => _notificacionesNoLeidas;
   String? get fcmToken => _fcmToken;
+  bool get isLoadingHistory => _isLoadingHistory;
 
   /// Inicializa el servicio de notificaciones
   Future<void> initialize() async {
@@ -148,9 +150,78 @@ class NotificacionesService extends ChangeNotifier {
       if (_fcmToken != null) {
         await _registerFCMToken(_fcmToken!);
       }
+
+      // Cargar historial de notificaciones desde la API REST
+      await cargarHistorialNotificaciones();
     } catch (e) {
       debugPrint('❌ Error conectando al WebSocket: $e');
       _scheduleReconnect();
+    }
+  }
+
+  /// Carga el historial completo de notificaciones desde la API REST
+  Future<void> cargarHistorialNotificaciones() async {
+    if (_isLoadingHistory || _currentPerfilId == null) return;
+
+    try {
+      _isLoadingHistory = true;
+      notifyListeners();
+
+      debugPrint('📚 Cargando historial de notificaciones desde API...');
+
+      // Obtener notificaciones del backend (últimas 100)
+      final response = await ApiService.obtenerNotificaciones(
+        perfilId: _currentPerfilId!,
+        limit: 100,
+      );
+
+      final notificacionesAPI = List<Map<String, dynamic>>.from(
+        response['results'] ?? [],
+      );
+
+      debugPrint(
+        '✅ Historial cargado: ${notificacionesAPI.length} notificaciones',
+      );
+
+      // Combinar con notificaciones existentes evitando duplicados
+      final Map<int, Map<String, dynamic>> notifMap = {};
+
+      // Agregar notificaciones existentes primero
+      for (var notif in _notificaciones) {
+        final id = notif['id'];
+        if (id != null) {
+          notifMap[id] = notif;
+        }
+      }
+
+      // Agregar/actualizar con notificaciones de la API
+      for (var notif in notificacionesAPI) {
+        final id = notif['id'];
+        if (id != null) {
+          notifMap[id] = notif;
+        }
+      }
+
+      // Actualizar lista ordenada por fecha (más reciente primero)
+      _notificaciones.clear();
+      _notificaciones.addAll(
+        notifMap.values.toList()..sort((a, b) {
+          final fechaA = DateTime.tryParse(a['fecha_hora'] ?? '');
+          final fechaB = DateTime.tryParse(b['fecha_hora'] ?? '');
+          if (fechaA == null || fechaB == null) return 0;
+          return fechaB.compareTo(fechaA);
+        }),
+      );
+
+      _actualizarContadorNoLeidas();
+      debugPrint(
+        '✅ Total notificaciones: ${_notificaciones.length}, No leídas: $_notificacionesNoLeidas',
+      );
+    } catch (e) {
+      debugPrint('❌ Error cargando historial: $e');
+    } finally {
+      _isLoadingHistory = false;
+      notifyListeners();
     }
   }
 
@@ -211,9 +282,14 @@ class NotificacionesService extends ChangeNotifier {
           );
 
           if (existeIndex == -1) {
-            // No existe, agregarla
+            // No existe, agregarla al inicio
             _notificaciones.insert(0, notificacion);
-            _notificacionesNoLeidas++;
+
+            // Solo incrementar contador si no está leída
+            if (notificacion['leida'] != true) {
+              _notificacionesNoLeidas++;
+            }
+
             _mostrarNotificacionLocal(notificacion);
             debugPrint(
               '✅ Notificación agregada (total: ${_notificaciones.length})',
@@ -225,7 +301,9 @@ class NotificacionesService extends ChangeNotifier {
               'ℹ️ Notificación ya existía, actualizada en posición $existeIndex',
             );
           }
-          notifyListeners();
+
+          // Forzar actualización de UI con microtask para evitar errores de build
+          Future.microtask(() => notifyListeners());
           break;
 
         case 'notificacion_leida':

@@ -17,13 +17,15 @@ class ApiService {
   // ==================== NOTIFICACIONES ====================
 
   /// Obtiene las notificaciones del perfil
-  static Future<List<Map<String, dynamic>>> obtenerNotificaciones({
+  static Future<Map<String, dynamic>> obtenerNotificaciones({
+    String? perfilId,
     int? limit,
     String? prioridad,
     String? tipo,
     bool? leida,
   }) async {
     final queryParams = <String, dynamic>{};
+    if (perfilId != null) queryParams['perfil_id'] = perfilId;
     if (limit != null) queryParams['limit'] = limit;
     if (prioridad != null) queryParams['prioridad'] = prioridad;
     if (tipo != null) queryParams['tipo'] = tipo;
@@ -35,7 +37,15 @@ class ApiService {
     );
 
     if (response.statusCode == 200) {
-      return List<Map<String, dynamic>>.from(response.data ?? []);
+      // Backend retorna {count: X, results: [...]}
+      if (response.data is Map<String, dynamic>) {
+        return response.data as Map<String, dynamic>;
+      }
+      // Fallback por si retorna lista directamente
+      return {
+        'count': (response.data as List).length,
+        'results': response.data as List,
+      };
     }
     throw Exception('Error obteniendo notificaciones');
   }
