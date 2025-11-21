@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/auth_service.dart';
 import '../services/notificaciones_service.dart';
+import '../services/api_service.dart';
 import 'notifications_page.dart';
+import 'chat_page.dart';
 
 class DashboardPage extends StatefulWidget {
   final AuthService authService;
@@ -15,30 +17,58 @@ class DashboardPage extends StatefulWidget {
 
 class _DashboardPageState extends State<DashboardPage> {
   int _selectedIndex = 0;
+  List<Map<String, dynamic>> _perfilesDisponibles = [];
+  bool _loadingPerfiles = false;
 
   @override
   void initState() {
     super.initState();
-    _connectNotificaciones();
+    // El WebSocket ya está conectado desde LoginScreen
+    // Solo verificar estado de conexión
+    _verificarConexionNotificaciones();
+    // Cargar perfiles para el chat
+    _cargarPerfiles();
   }
 
-  Future<void> _connectNotificaciones() async {
-    // Conectar al servicio de notificaciones si hay sesión activa
+  Future<void> _cargarPerfiles() async {
+    if (_loadingPerfiles) return;
+
+    setState(() => _loadingPerfiles = true);
+
+    try {
+      final perfiles = await ApiService.obtenerPerfiles();
+
+      // Filtrar el perfil actual
+      final perfilActualId = widget.authService.perfil?.id;
+      final perfilesFiltrados = perfiles
+          .where((p) => p['id'] != perfilActualId)
+          .toList();
+
+      if (mounted) {
+        setState(() {
+          _perfilesDisponibles = perfilesFiltrados;
+          _loadingPerfiles = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('❌ Error cargando perfiles: $e');
+      if (mounted) {
+        setState(() => _loadingPerfiles = false);
+      }
+    }
+  }
+
+  void _verificarConexionNotificaciones() {
+    // Verificar si el WebSocket está conectado
     if (widget.authService.isAuthenticated &&
         widget.authService.token != null) {
       try {
         final notificacionesService = context.read<NotificacionesService>();
-        if (!notificacionesService.isConnected) {
-          await notificacionesService.connect(
-            widget.authService.perfil!.id.toString(),
-            widget.authService.token!,
-          );
-          debugPrint(
-            '✅ Conectado al servicio de notificaciones desde Dashboard',
-          );
-        }
+        debugPrint(
+          '🔌 Dashboard: Estado de conexión WebSocket: ${notificacionesService.isConnected}',
+        );
       } catch (e) {
-        debugPrint('❌ Error conectando notificaciones: $e');
+        debugPrint('❌ Error verificando conexión: $e');
       }
     }
   }
@@ -335,124 +365,129 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Widget _buildChatScreen() {
-    final messages = [
-      {
-        'sender': 'Admin',
-        'message': '¿Cómo va el turno?',
-        'time': '10:30',
-        'isMe': false,
-      },
-      {
-        'sender': 'Yo',
-        'message': 'Todo tranquilo por ahora',
-        'time': '10:32',
-        'isMe': true,
-      },
-      {
-        'sender': 'Admin',
-        'message': 'Perfecto, mantente atento',
-        'time': '10:33',
-        'isMe': false,
-      },
-      {'sender': 'Yo', 'message': 'Entendido', 'time': '10:35', 'isMe': true},
-    ];
+    return Consumer<NotificacionesService>(
+      builder: (context, service, child) {
+        // Mostrar indicador de carga
+        if (_loadingPerfiles) {
+          return const Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(height: 16),
+                Text('Cargando perfiles...'),
+              ],
+            ),
+          );
+        }
 
-    return Column(
-      children: [
-        Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.all(16),
-            itemCount: messages.length,
-            itemBuilder: (context, index) {
-              final msg = messages[index];
-              final isMe = msg['isMe'] as bool;
-              return Align(
-                alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-                child: Container(
-                  margin: const EdgeInsets.symmetric(vertical: 4),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 10,
+        // Mostrar mensaje si no hay perfiles disponibles
+        if (_perfilesDisponibles.isEmpty) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.people_outline, size: 80, color: Colors.grey[400]),
+                  const SizedBox(height: 24),
+                  Text(
+                    'No hay perfiles disponibles',
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      color: Colors.grey[700],
+                    ),
                   ),
-                  constraints: BoxConstraints(
-                    maxWidth: MediaQuery.of(context).size.width * 0.7,
+                  const SizedBox(height: 12),
+                  Text(
+                    'Crea más perfiles para poder chatear',
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodyMedium?.copyWith(color: Colors.grey[600]),
+                    textAlign: TextAlign.center,
                   ),
-                  decoration: BoxDecoration(
-                    color: isMe ? Colors.blue : Colors.grey[300],
-                    borderRadius: BorderRadius.circular(16),
+                  const SizedBox(height: 24),
+                  ElevatedButton.icon(
+                    onPressed: _cargarPerfiles,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Recargar'),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (!isMe)
-                        Text(
-                          msg['sender'] as String,
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: isMe ? Colors.white : Colors.black87,
+                ],
+              ),
+            ),
+          );
+        }
+
+        return ListView.builder(
+          padding: const EdgeInsets.all(8),
+          itemCount: _perfilesDisponibles.length,
+          itemBuilder: (context, index) {
+            final perfil = _perfilesDisponibles[index];
+            final perfilId = perfil['id'].toString();
+            final mensajesNoLeidos = service.mensajesNoLeidos[perfilId] ?? 0;
+
+            return Card(
+              margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+              child: ListTile(
+                leading: Stack(
+                  children: [
+                    CircleAvatar(
+                      backgroundColor: Colors.blue[700],
+                      child: Text(
+                        (perfil['nombre'] as String? ?? 'U')
+                            .substring(0, 1)
+                            .toUpperCase(),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                title: Text(
+                  '${perfil['nombre'] ?? ''} ${perfil['apellido'] ?? ''}'
+                      .trim(),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  perfil['rol']?.toString() ?? 'Usuario',
+                  style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                ),
+                trailing: mensajesNoLeidos > 0
+                    ? Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: const BoxDecoration(
+                          color: Colors.red,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Text(
+                          mensajesNoLeidos.toString(),
+                          style: const TextStyle(
+                            color: Colors.white,
                             fontSize: 12,
+                            fontWeight: FontWeight.bold,
                           ),
                         ),
-                      Text(
-                        msg['message'] as String,
-                        style: TextStyle(
-                          color: isMe ? Colors.white : Colors.black87,
-                        ),
+                      )
+                    : const Icon(Icons.chevron_right),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => ChatPage(
+                        perfilId: perfilId,
+                        perfilNombre:
+                            '${perfil['nombre'] ?? ''} ${perfil['apellido'] ?? ''}'
+                                .trim(),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        msg['time'] as String,
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: isMe ? Colors.white70 : Colors.black54,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-        Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
-            boxShadow: [
-              BoxShadow(
-                // ignore: deprecated_member_use
-                color: Colors.black.withOpacity(0.1),
-                blurRadius: 4,
-                offset: const Offset(0, -2),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  decoration: InputDecoration(
-                    hintText: 'Escribe un mensaje...',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
                     ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                  ),
-                ),
+                  );
+                },
               ),
-              const SizedBox(width: 8),
-              IconButton(
-                icon: const Icon(Icons.send),
-                onPressed: () {},
-                color: Colors.blue,
-              ),
-            ],
-          ),
-        ),
-      ],
+            );
+          },
+        );
+      },
     );
   }
 

@@ -38,6 +38,12 @@ class NotificacionesService extends ChangeNotifier {
   String? _currentToken;
   bool _isLoadingHistory = false;
 
+  // Chat en tiempo real
+  final Map<String, List<Map<String, dynamic>>> _chatMessages =
+      {}; // perfilId -> [mensajes]
+  final Map<String, int> _mensajesNoLeidos = {}; // perfilId -> cantidad
+  String? _currentPerfilNombre;
+
   // Getters
   bool get isConnected => _isConnected;
   List<Map<String, dynamic>> get notificaciones =>
@@ -45,6 +51,11 @@ class NotificacionesService extends ChangeNotifier {
   int get notificacionesNoLeidas => _notificacionesNoLeidas;
   String? get fcmToken => _fcmToken;
   bool get isLoadingHistory => _isLoadingHistory;
+
+  // Getters para chat
+  Map<String, List<Map<String, dynamic>>> get chatMessages => _chatMessages;
+  Map<String, int> get mensajesNoLeidos => _mensajesNoLeidos;
+  String? get currentPerfilNombre => _currentPerfilNombre;
 
   /// Inicializa el servicio de notificaciones
   Future<void> initialize() async {
@@ -116,7 +127,12 @@ class NotificacionesService extends ChangeNotifier {
   }
 
   /// Conecta al WebSocket del servidor
-  Future<void> connect(String perfilId, String authToken) async {
+  Future<void> connect(
+    String perfilId,
+    String authToken, {
+    String? perfilNombre,
+  }) async {
+    _currentPerfilNombre = perfilNombre;
     if (_isConnected) {
       debugPrint('⚠️ Ya conectado al WebSocket');
       return;
@@ -225,6 +241,60 @@ class NotificacionesService extends ChangeNotifier {
     }
   }
 
+  /// Envía un mensaje de chat a otro perfil
+  void enviarMensajeChat(
+    String destinatarioId,
+    String destinatarioNombre,
+    String mensaje,
+  ) {
+    if (!_isConnected) {
+      debugPrint('❌ No conectado al WebSocket');
+      return;
+    }
+
+    final messageData = {
+      'type': 'chat.message',
+      'destinatario_id': destinatarioId,
+      'destinatario_nombre': destinatarioNombre,
+      'mensaje': mensaje,
+    };
+
+    _sendMessage(messageData);
+    debugPrint('📤 Mensaje chat enviado a $destinatarioNombre: $mensaje');
+
+    // Agregar mensaje propio a la lista local
+    _agregarMensajeChat(destinatarioId, {
+      'id': DateTime.now().millisecondsSinceEpoch,
+      'remitente_id': _currentPerfilId,
+      'remitente_nombre': _currentPerfilNombre ?? 'Yo',
+      'destinatario_id': destinatarioId,
+      'destinatario_nombre': destinatarioNombre,
+      'mensaje': mensaje,
+      'timestamp': DateTime.now().toIso8601String(),
+      'isMe': true,
+    });
+  }
+
+  /// Agrega mensaje a la lista de chat
+  void _agregarMensajeChat(String perfilId, Map<String, dynamic> mensaje) {
+    if (!_chatMessages.containsKey(perfilId)) {
+      _chatMessages[perfilId] = [];
+    }
+    _chatMessages[perfilId]!.add(mensaje);
+    notifyListeners();
+  }
+
+  /// Marca mensajes de un perfil como leídos
+  void marcarMensajesComoLeidos(String perfilId) {
+    _mensajesNoLeidos[perfilId] = 0;
+    notifyListeners();
+  }
+
+  /// Obtiene mensajes de chat con un perfil específico
+  List<Map<String, dynamic>> obtenerMensajesChat(String perfilId) {
+    return _chatMessages[perfilId] ?? [];
+  }
+
   /// Maneja mensajes recibidos por WebSocket
   void _handleWebSocketMessage(dynamic message) {
     try {
@@ -331,6 +401,47 @@ class NotificacionesService extends ChangeNotifier {
             notifyListeners();
             debugPrint('✅ $actualizadas instancia(s) actualizada(s)');
           }
+          break;
+
+        // CHAT: Mensaje de chat entrante
+        case 'chat.message':
+          debugPrint('💬 Mensaje de chat recibido desde WebSocket');
+          final remitenteId = data['remitente_id']?.toString() ?? 'unknown';
+          final remitenteNombre = data['remitente_nombre'] ?? 'Usuario';
+          final mensajeTexto = data['mensaje'] ?? '';
+          final timestamp =
+              data['timestamp'] ?? DateTime.now().toIso8601String();
+
+          debugPrint('   Remitente ID: $remitenteId');
+          debugPrint('   Remitente Nombre: $remitenteNombre');
+          debugPrint('   Mensaje: $mensajeTexto');
+
+          final mensajeChat = {
+            'id': DateTime.now().millisecondsSinceEpoch,
+            'remitente_id': remitenteId,
+            'remitente_nombre': remitenteNombre,
+            'destinatario_id': _currentPerfilId,
+            'mensaje': mensajeTexto,
+            'timestamp': timestamp,
+            'isMe': false,
+          };
+
+          _agregarMensajeChat(remitenteId, mensajeChat);
+          debugPrint('✅ Mensaje agregado al chat de perfil $remitenteId');
+
+          // Incrementar contador de no leídos
+          _mensajesNoLeidos[remitenteId] =
+              (_mensajesNoLeidos[remitenteId] ?? 0) + 1;
+          debugPrint(
+            '📊 Mensajes no leídos de $remitenteId: ${_mensajesNoLeidos[remitenteId]}',
+          );
+
+          // Mostrar notificación local
+          _mostrarNotificacionLocal({
+            'titulo': '💬 $remitenteNombre',
+            'mensaje': mensajeTexto,
+            'tipo': 'chat',
+          });
           break;
 
         case 'broadcast_alerta':

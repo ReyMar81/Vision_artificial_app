@@ -59,6 +59,7 @@ class _LoginScreenState extends State<LoginScreen> {
         await notificacionesService.connect(
           widget.authService.perfil!.id.toString(),
           widget.authService.token!,
+          perfilNombre: widget.authService.perfil!.nombre,
         );
 
         debugPrint('✅ Conectado al servicio de notificaciones');

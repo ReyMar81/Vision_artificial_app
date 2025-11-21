@@ -125,4 +125,16 @@ class ApiService {
     }
     throw Exception('Error obteniendo dispositivos FCM');
   }
+
+  // ==================== PERFILES ====================
+
+  /// Obtiene todos los perfiles disponibles para chat
+  static Future<List<Map<String, dynamic>>> obtenerPerfiles() async {
+    final response = await _client.get('/perfiles/');
+
+    if (response.statusCode == 200) {
+      return List<Map<String, dynamic>>.from(response.data ?? []);
+    }
+    throw Exception('Error obteniendo perfiles');
+  }
 }
