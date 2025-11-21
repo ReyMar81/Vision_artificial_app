@@ -15,7 +15,8 @@ class DashboardPage extends StatefulWidget {
   State<DashboardPage> createState() => _DashboardPageState();
 }
 
-class _DashboardPageState extends State<DashboardPage> {
+class _DashboardPageState extends State<DashboardPage>
+    with WidgetsBindingObserver {
   int _selectedIndex = 0;
   List<Map<String, dynamic>> _perfilesDisponibles = [];
   bool _loadingPerfiles = false;
@@ -23,11 +24,93 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   void initState() {
     super.initState();
-    // El WebSocket ya está conectado desde LoginScreen
-    // Solo verificar estado de conexión
-    _verificarConexionNotificaciones();
-    // Cargar perfiles para el chat
-    _cargarPerfiles();
+    // Agregar observer para detectar cuando la app vuelve a primer plano
+    WidgetsBinding.instance.addObserver(this);
+
+    // Asegurar que el token esté configurado antes de cargar datos
+    _inicializarDashboard();
+  }
+
+  Future<void> _inicializarDashboard() async {
+    debugPrint('🚀 Inicializando Dashboard...');
+
+    // 1. Asegurar que ApiService tiene el token
+    if (widget.authService.isAuthenticated &&
+        widget.authService.token != null) {
+      ApiService.setToken(widget.authService.token!);
+      debugPrint(
+        '✅ Token configurado en ApiService: ${widget.authService.token!.substring(0, 20)}...',
+      );
+    } else {
+      debugPrint('⚠️ No hay token disponible para ApiService');
+    }
+
+    // 2. Conectar WebSocket si no está conectado (sesión restaurada)
+    await _inicializarConexionNotificaciones();
+
+    // 3. Cargar perfiles para el chat
+    await _cargarPerfiles();
+
+    debugPrint('✅ Dashboard inicializado');
+  }
+
+  Future<void> _inicializarConexionNotificaciones() async {
+    if (!widget.authService.isAuthenticated ||
+        widget.authService.token == null) {
+      debugPrint('⚠️ No hay sesión autenticada para conectar WebSocket');
+      return;
+    }
+
+    try {
+      final notificacionesService = context.read<NotificacionesService>();
+
+      if (!notificacionesService.isConnected) {
+        debugPrint('🔄 Dashboard: Conectando WebSocket (sesión restaurada)...');
+        await notificacionesService.connect(
+          widget.authService.perfil!.id.toString(),
+          widget.authService.token!,
+          perfilNombre: widget.authService.perfil!.nombre,
+        );
+        debugPrint('✅ WebSocket conectado desde Dashboard');
+      } else {
+        debugPrint('✅ WebSocket ya está conectado');
+      }
+    } catch (e) {
+      debugPrint('❌ Error conectando WebSocket desde Dashboard: $e');
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+
+    debugPrint('📱 App lifecycle cambió a: $state');
+
+    // Cuando la app vuelve a primer plano, reconectar WebSocket si es necesario
+    if (state == AppLifecycleState.resumed) {
+      debugPrint('🔄 App volvió a primer plano, verificando conexión...');
+      _reconectarSiEsNecesario();
+      // También recargar perfiles si la lista está vacía
+      if (_perfilesDisponibles.isEmpty && !_loadingPerfiles) {
+        debugPrint('🔄 Recargando perfiles...');
+        _cargarPerfiles();
+      }
+    }
+  }
+
+  Future<void> _reconectarSiEsNecesario() async {
+    try {
+      final notificacionesService = context.read<NotificacionesService>();
+      await notificacionesService.reconnectIfNeeded();
+    } catch (e) {
+      debugPrint('❌ Error reconectando: $e');
+    }
   }
 
   Future<void> _cargarPerfiles() async {
@@ -36,6 +119,7 @@ class _DashboardPageState extends State<DashboardPage> {
     setState(() => _loadingPerfiles = true);
 
     try {
+      debugPrint('📋 Cargando lista de perfiles para chat...');
       final perfiles = await ApiService.obtenerPerfiles();
 
       // Filtrar el perfil actual
@@ -44,31 +128,21 @@ class _DashboardPageState extends State<DashboardPage> {
           .where((p) => p['id'] != perfilActualId)
           .toList();
 
+      debugPrint(
+        '✅ Perfiles cargados: ${perfilesFiltrados.length} disponibles',
+      );
+
       if (mounted) {
         setState(() {
           _perfilesDisponibles = perfilesFiltrados;
           _loadingPerfiles = false;
         });
       }
-    } catch (e) {
+    } catch (e, stackTrace) {
       debugPrint('❌ Error cargando perfiles: $e');
+      debugPrint('Stack trace: $stackTrace');
       if (mounted) {
         setState(() => _loadingPerfiles = false);
-      }
-    }
-  }
-
-  void _verificarConexionNotificaciones() {
-    // Verificar si el WebSocket está conectado
-    if (widget.authService.isAuthenticated &&
-        widget.authService.token != null) {
-      try {
-        final notificacionesService = context.read<NotificacionesService>();
-        debugPrint(
-          '🔌 Dashboard: Estado de conexión WebSocket: ${notificacionesService.isConnected}',
-        );
-      } catch (e) {
-        debugPrint('❌ Error verificando conexión: $e');
       }
     }
   }
@@ -102,9 +176,9 @@ class _DashboardPageState extends State<DashboardPage> {
     );
 
     if (confirm != false) {
-      // Desconectar servicio de notificaciones
+      // Limpiar completamente la sesión de notificaciones
       final notificacionesService = context.read<NotificacionesService>();
-      notificacionesService.disconnect();
+      notificacionesService.clearSession();
 
       if (confirm == null) {
         // Desvincular

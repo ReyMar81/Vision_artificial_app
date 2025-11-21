@@ -296,9 +296,10 @@ class AuthService extends ChangeNotifier {
           auth: false,
         );
 
-        // Solo al desvincular eliminamos TODO
+        // Solo al desvincular eliminamos TODO (incluyendo FCM token)
         await _localStorage.deleteToken();
         await _localStorage.deletePerfilId();
+        await _localStorage.deleteFCMToken();
         _perfil = null;
         _token = null;
         _isAuthenticated = false;
@@ -308,16 +309,19 @@ class AuthService extends ChangeNotifier {
           print('[AuthService] Dispositivo desvinculado completamente');
         }
       } else {
-        // Solo cerrar sesión: eliminar token pero mantener perfil
+        // Solo cerrar sesión: eliminar token pero mantener perfil y FCM token
         await _localStorage.deleteToken();
         _token = null;
         _isAuthenticated = false;
         _apiClient.clearToken();
-        // NO eliminamos _perfil ni perfilId para que al reabrir la app
-        // vaya directo a la pantalla de login en lugar de escanear QR
+        // NO eliminamos _perfil, perfilId ni FCM token
+        // Para que al reabrir la app vaya directo a login
+        // y mantenga notificaciones push activas
 
         if (kDebugMode) {
-          print('[AuthService] Sesión cerrada (dispositivo sigue vinculado)');
+          print(
+            '[AuthService] Sesión cerrada (dispositivo sigue vinculado, push activo)',
+          );
         }
       }
 
@@ -331,6 +335,7 @@ class AuthService extends ChangeNotifier {
       if (desvincular) {
         await _localStorage.deleteToken();
         await _localStorage.deletePerfilId();
+        await _localStorage.deleteFCMToken();
         _perfil = null;
       } else {
         await _localStorage.deleteToken();

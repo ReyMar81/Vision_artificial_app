@@ -9,6 +9,7 @@ import 'screens/login_screen.dart';
 import 'screens/chat_page.dart';
 import 'services/auth_service.dart';
 import 'services/api_client.dart';
+import 'services/api_service.dart';
 import 'services/local_storage.dart';
 import 'config/app_constants.dart';
 
@@ -37,6 +38,14 @@ class _VisionArtificialAppState extends State<VisionArtificialApp> {
     );
 
     await _authService!.initialize();
+
+    // Si la sesión fue restaurada automáticamente, configurar ApiService
+    if (_authService!.isAuthenticated && _authService!.token != null) {
+      if (kDebugMode) {
+        print('[App] 🔄 Sesión restaurada, configurando ApiService...');
+      }
+      ApiService.setToken(_authService!.token!);
+    }
 
     setState(() {
       if (kDebugMode) {

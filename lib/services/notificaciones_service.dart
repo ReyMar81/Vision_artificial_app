@@ -6,8 +6,10 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'dart:io' show Platform;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
 import '../config/app_constants.dart';
+import 'local_storage.dart';
 
 class NotificacionesService extends ChangeNotifier {
   static final NotificacionesService _instance =
@@ -30,6 +32,9 @@ class NotificacionesService extends ChangeNotifier {
   final FlutterLocalNotificationsPlugin _localNotifications =
       FlutterLocalNotificationsPlugin();
   String? _fcmToken;
+  LocalStorage? _localStorage;
+  bool _fcmTokenRegistered =
+      false; // Flag para evitar re-registros innecesarios
 
   // Estado
   final List<Map<String, dynamic>> _notificaciones = [];
@@ -59,6 +64,19 @@ class NotificacionesService extends ChangeNotifier {
 
   /// Inicializa el servicio de notificaciones
   Future<void> initialize() async {
+    // Inicializar LocalStorage
+    final prefs = await SharedPreferences.getInstance();
+    _localStorage = LocalStorage(prefs);
+
+    // Cargar FCM token guardado
+    final savedFcmToken = _localStorage!.getFCMToken();
+    if (savedFcmToken != null) {
+      _fcmToken = savedFcmToken;
+      debugPrint(
+        '📱 FCM Token cargado desde storage: ${_fcmToken!.substring(0, 20)}...',
+      );
+    }
+
     await _initializeLocalNotifications();
     await _initializeFirebase();
   }
@@ -102,13 +120,31 @@ class NotificacionesService extends ChangeNotifier {
 
     // Obtener token FCM
     _fcmToken = await _firebaseMessaging.getToken();
-    debugPrint('📱 FCM Token: $_fcmToken');
+    debugPrint('📱 FCM Token obtenido: $_fcmToken');
+
+    // Guardar FCM token en storage
+    if (_fcmToken != null && _localStorage != null) {
+      await _localStorage!.saveFCMToken(_fcmToken!);
+      debugPrint('💾 FCM Token guardado en storage');
+    }
 
     // Escuchar cambios de token
-    _firebaseMessaging.onTokenRefresh.listen((newToken) {
+    _firebaseMessaging.onTokenRefresh.listen((newToken) async {
       _fcmToken = newToken;
-      if (_currentPerfilId != null && _currentToken != null) {
-        _registerFCMToken(newToken);
+
+      // Persistir nuevo token
+      if (_localStorage != null) {
+        await _localStorage!.saveFCMToken(newToken);
+        debugPrint('💾 FCM Token actualizado en storage');
+      }
+
+      // Token cambió, permitir re-registro
+      _fcmTokenRegistered = false;
+
+      // Registrar con el backend si hay sesión activa
+      if (_currentPerfilId != null && _currentToken != null && _isConnected) {
+        await _registerFCMToken(newToken);
+        _fcmTokenRegistered = true;
       }
     });
 
@@ -142,10 +178,15 @@ class NotificacionesService extends ChangeNotifier {
     _currentToken = authToken;
 
     try {
-      // URL del WebSocket (usar la misma IP base de la API)
-      final wsUrl =
-          '${apiBaseUrl.replaceAll('http://', 'ws://').replaceAll('/api', '')}/ws/notificaciones/$perfilId/?token=$authToken';
+      // Construir URL del WebSocket desde la URL base de la API
+      // Ejemplo: http://143.110.228.171:8000/api -> ws://143.110.228.171:8000/ws/notificaciones/{id}/
+      final baseUrl = apiBaseUrl
+          .replaceAll('http://', 'ws://')
+          .replaceAll('https://', 'wss://')
+          .replaceAll('/api', '');
+      final wsUrl = '$baseUrl/ws/notificaciones/$perfilId/?token=$authToken';
 
+      debugPrint('🔌 Conectando a WebSocket: $wsUrl');
       _channel = WebSocketChannel.connect(Uri.parse(wsUrl));
 
       _channelSubscription = _channel!.stream.listen(
@@ -162,9 +203,13 @@ class NotificacionesService extends ChangeNotifier {
       debugPrint('✅ Conectado al WebSocket de notificaciones');
       notifyListeners();
 
-      // Registrar token FCM
-      if (_fcmToken != null) {
+      // Registrar token FCM solo si aún no se ha registrado en esta sesión
+      if (_fcmToken != null && !_fcmTokenRegistered) {
         await _registerFCMToken(_fcmToken!);
+        _fcmTokenRegistered = true; // Marcar como registrado
+        debugPrint('🔐 Token FCM marcado como registrado para esta sesión');
+      } else if (_fcmTokenRegistered) {
+        debugPrint('ℹ️ Token FCM ya registrado, omitiendo re-registro');
       }
 
       // Cargar historial de notificaciones desde la API REST
@@ -632,15 +677,22 @@ class NotificacionesService extends ChangeNotifier {
         return;
       }
 
+      debugPrint('📤 Registrando token FCM en el backend...');
+      debugPrint('   - Perfil ID: $_currentPerfilId');
+      debugPrint('   - Token: ${token.substring(0, 30)}...');
+
       final deviceInfo = await _getDeviceInfo();
       await ApiService.registrarDispositivoFCM(
         _currentPerfilId!,
         token,
         deviceInfo,
       );
-      debugPrint('✅ Token FCM registrado en el servidor');
-    } catch (e) {
+      debugPrint('✅ Token FCM registrado exitosamente en el servidor');
+      debugPrint('   - Dispositivo: ${deviceInfo['nombre']}');
+      debugPrint('   - Plataforma: ${deviceInfo['tipo']}');
+    } catch (e, stackTrace) {
       debugPrint('❌ Error registrando token FCM: $e');
+      debugPrint('Stack trace: $stackTrace');
     }
   }
 
@@ -673,9 +725,14 @@ class NotificacionesService extends ChangeNotifier {
 
   /// Maneja notificaciones recibidas cuando la app está en foreground
   void _handleForegroundMessage(RemoteMessage message) {
-    debugPrint(
-      '📨 Notificación FCM en foreground: ${message.notification?.title}',
-    );
+    debugPrint('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+    debugPrint('📨 NOTIFICACIÓN FCM EN FOREGROUND');
+    debugPrint('   Título: ${message.notification?.title}');
+    debugPrint('   Mensaje: ${message.notification?.body}');
+    debugPrint('   Data: ${message.data}');
+    debugPrint('   From: ${message.from}');
+    debugPrint('   Timestamp: ${DateTime.now()}');
+    debugPrint('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
     // NO mostrar notificación local en foreground porque:
     // 1. Ya llega por WebSocket y se muestra en la lista
@@ -691,7 +748,11 @@ class NotificacionesService extends ChangeNotifier {
 
   /// Maneja cuando se abre una notificación
   void _handleNotificationOpenedApp(RemoteMessage message) {
-    debugPrint('🔔 App abierta desde notificación: ${message.data}');
+    debugPrint('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+    debugPrint('🔔 APP ABIERTA DESDE NOTIFICACIÓN');
+    debugPrint('   Data: ${message.data}');
+    debugPrint('   Timestamp: ${DateTime.now()}');
+    debugPrint('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
     // Aquí puedes navegar a una página específica según los datos
   }
 
@@ -773,17 +834,60 @@ class NotificacionesService extends ChangeNotifier {
     }
   }
 
-  /// Desconecta el WebSocket
+  /// Desconecta el WebSocket (pero mantiene credenciales para reconectar)
   void disconnect() {
     _pingTimer?.cancel();
     _reconnectTimer?.cancel();
     _channelSubscription?.cancel();
     _channel?.sink.close();
     _isConnected = false;
+    // NO limpiar _currentPerfilId ni _currentToken para poder reconectar
+    notifyListeners();
+    debugPrint('🔌 Desconectado del WebSocket (credenciales mantenidas)');
+  }
+
+  /// Limpia completamente la sesión (logout)
+  void clearSession() {
+    disconnect();
     _currentPerfilId = null;
     _currentToken = null;
+    _fcmTokenRegistered = false; // Resetear flag para próxima sesión
+    _notificaciones.clear();
+    _chatMessages.clear();
+    _mensajesNoLeidos.clear();
+    _notificacionesNoLeidas = 0;
     notifyListeners();
-    debugPrint('🔌 Desconectado del WebSocket');
+    debugPrint('🧹 Sesión limpiada completamente');
+  }
+
+  /// Reconecta al WebSocket si hay sesión guardada
+  /// Este método se debe llamar cuando la app vuelve a primer plano
+  Future<void> reconnectIfNeeded() async {
+    if (_isConnected) {
+      debugPrint('✅ WebSocket ya conectado, no es necesario reconectar');
+      return;
+    }
+
+    if (_currentPerfilId == null || _currentToken == null) {
+      // No hay sesión guardada, intentar cargar desde storage
+      if (_localStorage != null) {
+        final savedToken = _localStorage!.getToken();
+        final savedPerfilId = _localStorage!.getPerfilId();
+
+        if (savedToken != null && savedPerfilId != null) {
+          debugPrint('🔄 Reconectando con sesión guardada...');
+          await connect(savedPerfilId.toString(), savedToken);
+          return;
+        }
+      }
+
+      debugPrint('⚠️ No hay sesión guardada para reconectar');
+      return;
+    }
+
+    // Hay sesión activa, reconectar
+    debugPrint('🔄 Reconectando WebSocket...');
+    await connect(_currentPerfilId!, _currentToken!);
   }
 
   /// Limpia recursos
